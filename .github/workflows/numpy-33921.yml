@@ -1,0 +1,99 @@
+name: NumPy i686 dtype test regression
+on:
+  push:
+    paths:
+      - '.github/workflows/numpy-33921.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-i686:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      image: quay.io/pypa/manylinux_2_28_i686
+    steps:
+      - name: Build upstream and verify 32-bit test fix
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init numpy
+          cd numpy
+          git remote add origin https://github.com/numpy/numpy.git
+          git fetch --depth=1 origin c54432c9fd99524b11c150b0cead4171cb2628a5
+          git checkout --detach FETCH_HEAD
+          git submodule update --init --recursive --depth=1
+          git rev-parse HEAD
+          python3.13 -m venv venv
+          source venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install --group openblas32 --group dev-cli --group test-c-extending
+          spin config-openblas --with-scipy-openblas=32
+          export PKG_CONFIG_PATH="$(pwd)/.openblas"
+          python -m pip install . -v -Ccompile-args="-j4" -Csetup-args="-Dallow-noblas=false"
+          cd tools
+          python - <<'CHECKPY'
+          import numpy as np
+          from numpy.testing import IS_64BIT
+          assert not IS_64BIT and np.dtype(np.intp).itemsize == 4
+          print("Confirmed 32-bit NumPy:", np.__version__, np.__file__)
+          # The tests must fail at dtype construction, before allocating arrays.
+          for spec in [[("x", np.int8, 2**31), ("y", object)], "V2147483649"]:
+              try:
+                  np.dtype(spec)
+              except (ValueError, OverflowError) as exc:
+                  print(type(exc).__name__, str(exc))
+              else:
+                  raise AssertionError(f"Unexpectedly constructed dtype: {spec}")
+          CHECKPY
+          TEST="$(python -c 'import numpy; from pathlib import Path; print(Path(numpy.__file__).parent / "_core/tests/test_dtype.py")')"
+          SELECT=("$TEST::test_gh_31308_deepcopy_and_scalar_object_large_offsets" "$TEST::test_gh_31308_huge_void_scalars")
+          # Bypass only the memory check for these two specific tests; dtype construction
+          # was proven to reject both inputs before any allocation above.
+          set +e
+          NPY_AVAILABLE_MEM=20GB python -m pytest -q "${SELECT[@]}" > ../before.log 2>&1
+          status=$?
+          set -e
+          cat ../before.log
+          test "$status" -eq 1
+          grep -F '2 failed' ../before.log
+          echo "Baseline: both oversized dtype tests failed on i686." >> "$GITHUB_STEP_SUMMARY"
+          cd ..
+          cat > "$RUNNER_TEMP/numpy-33921.patch" <<'PATCH_EOF'
+          diff --git a/numpy/_core/tests/test_dtype.py b/numpy/_core/tests/test_dtype.py
+          index 6a68795..157a21a 100644
+          --- a/numpy/_core/tests/test_dtype.py
+          +++ b/numpy/_core/tests/test_dtype.py
+          @@ -2548,6 +2548,7 @@ def test_gh_31308_materialized(val, kind, exp):
+                   np.argmax(rec_arr)
+           
+           
+          +@pytest.mark.skipif(not IS_64BIT, reason="test requires 64-bit system")
+           @requires_memory(free_bytes=2e10)
+           def test_gh_31308_deepcopy_and_scalar_object_large_offsets():
+               dt = np.dtype([("x", np.int8, 2 ** 31), ("y", object)])
+          @@ -2565,6 +2566,7 @@ def test_gh_31308_deepcopy_and_scalar_object_large_offsets():
+               arr.flat = arr
+           
+           
+          +@pytest.mark.skipif(not IS_64BIT, reason="test requires 64-bit system")
+           @pytest.mark.slow
+           @requires_memory(free_bytes=2e10)
+           def test_gh_31308_huge_void_scalars():
+          PATCH_EOF
+          git apply --check "$RUNNER_TEMP/numpy-33921.patch"
+          git apply "$RUNNER_TEMP/numpy-33921.patch"
+          git diff --check
+          git diff
+          # This is a test-only change: the compiled NumPy package is unchanged.
+          cp numpy/_core/tests/test_dtype.py "$TEST"
+          cd tools
+          NPY_AVAILABLE_MEM=20GB python -m pytest -q -rs "${SELECT[@]}" | tee ../after.log
+          grep -F '2 skipped' ../after.log
+          grep -F 'test requires 64-bit system' ../after.log
+          echo "Patched: both i686 tests skipped for the correct architecture reason." >> "$GITHUB_STEP_SUMMARY"
+          # Restore normal memory detection for the rest of this file.
+          python -m pytest -q "$TEST" | tee ../dtype-suite.log
+          echo "Full test_dtype.py suite passed on i686 (see log for skips)." >> "$GITHUB_STEP_SUMMARY"
