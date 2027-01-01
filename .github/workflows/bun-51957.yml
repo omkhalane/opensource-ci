@@ -1,0 +1,193 @@
+name: Bun #51957 regression validation
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/bun-51957.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout exact upstream baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: oven-sh/bun
+          ref: 2d6f191b6b6a40ca90b883b990938958513160f8
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply reviewed patch
+        id: patch
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat > "$RUNNER_TEMP/bun-51957.patch" <<'PATCH'
+          diff --git a/completions/bun.zsh b/completions/bun.zsh
+          index 0681138..084725c 100644
+          --- a/completions/bun.zsh
+          +++ b/completions/bun.zsh
+          @@ -1547,8 +1547,12 @@ __bun_dynamic_comp() {
+               return $comp
+           }
+           
+          -if ! command -v compinit >/dev/null; then
+          -    autoload -U compinit && compinit
+          -fi
+          +if [[ $ZSH_EVAL_CONTEXT == *:shfunc || $ZSH_EVAL_CONTEXT == *:loadautofunc ]]; then
+          +    _bun "$@"
+          +else
+          +    if ! command -v compinit >/dev/null; then
+          +        autoload -U compinit && compinit
+          +    fi
+           
+          -compdef _bun bun
+          +    compdef _bun bun
+          +fi
+          diff --git a/test/cli/bun.test.ts b/test/cli/bun.test.ts
+          index 12e0392..829adc5 100644
+          --- a/test/cli/bun.test.ts
+          +++ b/test/cli/bun.test.ts
+          @@ -394,6 +394,51 @@ describe("bun", () => {
+                 const zsh = (home: string) =>
+                   installCompletions([join(home, ".bun")], { HOME: home, ZDOTDIR: home, SHELL: "/bin/zsh" });
+           
+          +      const zshBin = Bun.which("zsh");
+          +      test.skipIf(!zshBin)("completes on the first invocation of an autoloaded or sourced _bun", async () => {
+          +        using dir = tempDir("completions-zsh-autoload", { ".bun/.keep": "" });
+          +        const home = String(dir);
+          +        const completionDir = join(home, ".bun");
+          +        expect((await zsh(home)).exitCode).toBe(0);
+          +        expect(fs.statSync(join(completionDir, "_bun")).isFile()).toBe(true);
+          +
+          +        for (const mode of ["autoload", "preload", "source"]) {
+          +          await using proc = Bun.spawn({
+          +            cmd: [
+          +              zshBin!,
+          +              "-f",
+          +              "-c",
+          +              `fpath=("$1" $fpath)
+          +autoload -Uz compinit
+          +compinit -D -i
+          +_arguments() { print ARGUMENTS_CALLED; return 1; }
+          +case $2 in
+          +  preload) autoload +X _bun ;;
+          +  source) source "$1/_bun" ;;
+          +esac
+          +print FIRST
+          +_bun
+          +print SECOND
+          +_bun
+          +print DONE`,
+          +              "zsh",
+          +              completionDir,
+          +              mode,
+          +            ],
+          +            env: { ...bunEnv, HOME: home, ZDOTDIR: home },
+          +            stdout: "pipe",
+          +            stderr: "pipe",
+          +          });
+          +          const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+          +          expect({ mode, stdout, stderr, exitCode }).toEqual({
+          +            mode,
+          +            stdout: "FIRST\nARGUMENTS_CALLED\nSECOND\nARGUMENTS_CALLED\nDONE\n",
+          +            stderr: "",
+          +            exitCode: 0,
+          +          });
+          +        }
+          +      });
+          +
+                 test.concurrent.each([
+                   '[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"',
+                   '[ -s "${HOME}/.bun/_bun" ] && source "${HOME}/.bun/_bun"',
+          PATCH
+          git apply --check "$RUNNER_TEMP/bun-51957.patch"
+          git apply "$RUNNER_TEMP/bun-51957.patch"
+          git diff --check
+          git diff --stat
+      - name: Verify original and patched Zsh completion scripts
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          mkdir -p "$RUNNER_TEMP/bun-before" "$RUNNER_TEMP/bun-after"
+          git show HEAD:completions/bun.zsh > "$RUNNER_TEMP/bun-before/_bun"
+          cp completions/bun.zsh "$RUNNER_TEMP/bun-after/_bun"
+          zsh -n completions/bun.zsh
+          probe() {
+            zsh -f -c '
+              fpath=("$1" $fpath)
+              autoload -Uz compinit
+              compinit -D -i
+              _arguments() { print ARGUMENTS_CALLED; return 1; }
+              case $2 in
+                preload) autoload +X _bun ;;
+                source) source "$1/_bun" ;;
+              esac
+              print FIRST
+              _bun
+              print SECOND
+              _bun
+              print DONE
+            ' zsh "$1" "$2"
+          }
+          expected=$'FIRST\nARGUMENTS_CALLED\nSECOND\nARGUMENTS_CALLED\nDONE'
+          for mode in autoload preload source; do
+            before="$(probe "$RUNNER_TEMP/bun-before" "$mode")"
+            after="$(probe "$RUNNER_TEMP/bun-after" "$mode")"
+            if [[ "$mode" == source ]]; then
+              [[ "$before" == "$expected" ]]
+            else
+              [[ "$before" != "$expected" ]]
+            fi
+            [[ "$after" == "$expected" ]]
+            printf '%s: original behavior reproduced; fixed behavior passed\n' "$mode"
+          done
+      - name: Install released Bun and build prerequisites
+        shell: bash
+        run: |
+          set -euxo pipefail
+          df -h
+          nproc
+          sudo apt-get install -y curl wget lsb-release software-properties-common cmake git golang libtool pkg-config xz-utils ninja-build
+          npm install -g bun@1.5.0
+          bun --version
+      - name: Released Bun must reproduce the new regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          USE_SYSTEM_BUN=1 bun test test/cli/bun.test.ts -t "completes on the first invocation" 2>&1 | tee "$RUNNER_TEMP/bun-baseline.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -F "completes on the first invocation" "$RUNNER_TEMP/bun-baseline.log"
+          grep -F "ARGUMENTS_CALLED" "$RUNNER_TEMP/bun-baseline.log"
+          grep -E '[1-9][0-9]* fail' "$RUNNER_TEMP/bun-baseline.log"
+      - name: Install required LLVM and Rust
+        if: ${{ !cancelled() && steps.patch.outcome == 'success' }}
+        id: toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          wget -O "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" 23 all
+          echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
+          /usr/lib/llvm-23/bin/clang --version
+          rustup show
+          rustc --version
+          df -h
+      - name: Compile debug Bun and run targeted regression
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        id: regression
+        shell: bash
+        run: |
+          set -euxo pipefail
+          bun bd test test/cli/bun.test.ts -t "completes on the first invocation"
+      - name: Run entire affected CLI test file
+        if: ${{ !cancelled() && steps.regression.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+          bun bd test test/cli/bun.test.ts
