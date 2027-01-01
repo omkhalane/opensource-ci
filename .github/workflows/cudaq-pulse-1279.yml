@@ -1,0 +1,67 @@
+name: CUDA-Q Pulse PR 1750 full CPU validation
+on:
+  push:
+    paths:
+      - '.github/workflows/cudaq-pulse-1279.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full-cpu-suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '4'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      PULSE_HEAD: '6dae688ffed897d38bd1e9cef492e54fa3e96636'
+    steps:
+      - name: Check out the exact PR revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: omkhalane/cudaq-pulse
+          ref: '6dae688ffed897d38bd1e9cef492e54fa3e96636'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify PR commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PULSE_HEAD"
+          git show -s --format='%H %s' HEAD
+          echo "Validating NVIDIA/cudaq-pulse PR #1750 at $PULSE_HEAD" >> "$GITHUB_STEP_SUMMARY"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Configure native development build
+        run: uv run --no-sync cmake --preset dev
+      - name: Build native package
+        run: uv run --no-sync cmake --build build/dev
+      - name: Required level-zero map tests
+        env:
+          PYTHONPATH: build/dev/python
+        run: uv run --no-sync python -m pytest tests/test_kernel_map.py --level 0 -q
+      - name: All ideal-gate regressions
+        env:
+          PYTHONPATH: build/dev/python
+        run: uv run --no-sync python -m pytest tests/test_kernel_map.py -k test_ideal_gate -q
+      - name: Full repository CPU checks (lit, runtime and pytest)
+        env:
+          PYTEST_ADDOPTS: '-n 4 --dist worksteal --durations=30'
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --no-sync cmake --build build/dev --target check-pulse 2>&1 | tee "$RUNNER_TEMP/check-pulse.log"
+          echo "Full check-pulse target passed at $PULSE_HEAD." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload full check-pulse log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cudaq-pulse-1279-check-pulse
+          path: ${{ runner.temp }}/check-pulse.log
+          if-no-files-found: ignore
+          retention-days: 7
