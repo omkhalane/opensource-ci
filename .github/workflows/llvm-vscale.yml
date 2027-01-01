@@ -1,0 +1,217 @@
+name: LLVM MLIR vscale regression
+on:
+  push:
+    paths:
+      - '.github/workflows/llvm-vscale.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      JOBS: '4'
+      WORK: ${{ runner.temp }}/llvm-vscale-257966
+    steps:
+      - name: Inspect runner and tools
+        run: |
+          df -h
+          free -h
+          cmake --version
+          clang --version
+          ld.lld --version
+          ninja --version
+      - name: Reproduce and verify fix
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+          trap 'echo "Stopped at line $LINENO. Review the logs in $WORK/logs, fix the problem, then rerun the script." >&2' ERR
+
+          WORK="${WORK:-$HOME/llvm-vscale-257966}"
+          JOBS="${JOBS:-4}"
+          REPO="$WORK/llvm-project"
+          BUILD="$WORK/build"
+          mkdir -p "$WORK/logs"
+          for cmd in git cmake ninja python3 c++; do
+            command -v "$cmd" >/dev/null || { echo "Missing required tool: $cmd" >&2; exit 1; }
+          done
+
+          # This script does not comment, fork, commit, push or submit a PR.
+          # Check the issue and communicate with maintainers yourself before beginning.
+          if [[ ! -d "$REPO/.git" ]]; then
+            git clone --depth=1 --filter=blob:none --sparse --no-tags \
+              https://github.com/llvm/llvm-project.git "$REPO"
+            git -C "$REPO" fetch --depth=1 --filter=blob:none origin 4a651ed68497a275a1bbf9d8cc95ea3b544869fe
+            git -C "$REPO" sparse-checkout set llvm mlir cmake third-party libc
+            git -C "$REPO" switch --detach 4a651ed68497a275a1bbf9d8cc95ea3b544869fe
+          fi
+
+          cd "$REPO"
+          git rev-parse HEAD | tee "$WORK/logs/base-commit.txt"
+          PATCH="$WORK/vscale-257966.patch"
+          cat > "$PATCH" <<'PATCH_EOF'
+          diff --git a/mlir/include/mlir/Dialect/LLVMIR/LLVMIntrinsicOps.td b/mlir/include/mlir/Dialect/LLVMIR/LLVMIntrinsicOps.td
+          index 85be9e4fc..b373c0da0 100644
+          --- a/mlir/include/mlir/Dialect/LLVMIR/LLVMIntrinsicOps.td
+          +++ b/mlir/include/mlir/Dialect/LLVMIR/LLVMIntrinsicOps.td
+          @@ -1756,6 +1756,7 @@ def LLVM_UBSanTrap : LLVM_ZeroResultIntrOp<"ubsantrap",
+           /// Create a call to vscale intrinsic.
+           def LLVM_vscale : LLVM_IntrOp<"vscale", [0], [], [], 1> {
+             let partition = LLVM_GeneralIntrinsicPartition;
+          +  let results = (outs AnySignlessInteger:$res);
+           }
+           
+           let partition = LLVM_VectorIntrinsicPartition in {
+          diff --git a/mlir/test/Dialect/LLVMIR/invalid.mlir b/mlir/test/Dialect/LLVMIR/invalid.mlir
+          index 7de1f8ad6..f73e54bae 100644
+          --- a/mlir/test/Dialect/LLVMIR/invalid.mlir
+          +++ b/mlir/test/Dialect/LLVMIR/invalid.mlir
+          @@ -3198,3 +3198,19 @@ module {
+             // expected-error@below {{integer module flag value for key '"index"' must have a signless integer type}}
+             llvm.module_flags [#llvm.mlir.module_flag<error, "index", 4 : index>]
+           }
+          +
+          +// -----
+          +
+          +llvm.func @vscale_invalid_float() -> f32 {
+          +  // expected-error@+1 {{'llvm.intr.vscale' op result #0 must be signless integer, but got 'f32'}}
+          +  %0 = "llvm.intr.vscale"() : () -> f32
+          +  llvm.return %0 : f32
+          +}
+          +
+          +// -----
+          +
+          +llvm.func @vscale_invalid_vector() -> vector<2xi32> {
+          +  // expected-error@+1 {{'llvm.intr.vscale' op result #0 must be signless integer, but got 'vector<2xi32>'}}
+          +  %0 = "llvm.intr.vscale"() : () -> vector<2xi32>
+          +  llvm.return %0 : vector<2xi32>
+          +}
+          diff --git a/mlir/test/Target/LLVMIR/scalable-vectors.mlir b/mlir/test/Target/LLVMIR/scalable-vectors.mlir
+          index 2180f9cc6..cf96f0232 100644
+          --- a/mlir/test/Target/LLVMIR/scalable-vectors.mlir
+          +++ b/mlir/test/Target/LLVMIR/scalable-vectors.mlir
+          @@ -49,6 +49,13 @@ llvm.func @get_vector_scale() -> i64 {
+             llvm.return %0 : i64
+           }
+           
+          +// CHECK-LABEL: define i32 @get_vector_scale_i32()
+          +llvm.func @get_vector_scale_i32() -> i32 {
+          +  // CHECK: call i32 @llvm.vscale.i32()
+          +  %0 = "llvm.intr.vscale"() : () -> i32
+          +  llvm.return %0 : i32
+          +}
+          +
+           // TODO: Delete the following - every op contained in this function is already
+           // tested separately.
+           // CHECK-LABEL: define void @memcopy
+          PATCH_EOF
+
+          if git apply --reverse --check "$PATCH" 2>/dev/null; then
+            echo "Patch already applied; keeping the incremental build."
+            [[ -f "$WORK/logs/baseline-verified" ]] || {
+              echo "Baseline proof missing. Use a new WORK directory for a clean before/after test." >&2
+              exit 1
+            }
+          else
+            [[ -z "$(git status --porcelain)" ]] || {
+              echo "Unexpected local changes; refusing to modify the checkout." >&2
+              exit 1
+            }
+            git apply --check "$PATCH"
+          fi
+
+          # Assertions enabled. X86 is enough for this target-independent intrinsic.
+          # Cap concurrent link jobs to protect memory on a 16 GB laptop.
+          LINKER=()
+          if command -v ld.lld >/dev/null; then
+            LINKER=(-DLLVM_USE_LINKER=lld)
+          fi
+          cmake -S "$REPO/llvm" -B "$BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            "-DCMAKE_C_FLAGS_RELEASE=-O1 -DNDEBUG" \
+            "-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG" \
+            -DLLVM_ENABLE_ASSERTIONS=ON \
+            -DLLVM_ENABLE_PROJECTS=mlir \
+            -DLLVM_TARGETS_TO_BUILD=X86 \
+            -DLLVM_PARALLEL_COMPILE_JOBS="$JOBS" \
+            -DLLVM_PARALLEL_LINK_JOBS=1 \
+            -DMLIR_ENABLE_BINDINGS_PYTHON=OFF \
+            "${LINKER[@]}" 2>&1 | tee "$WORK/logs/configure.log"
+
+          # First build upstream, before the patch.
+          if ! git apply --reverse --check "$PATCH" 2>/dev/null; then
+            cmake --build "$BUILD" --parallel "$JOBS" --target mlir-opt mlir-translate FileCheck \
+              2>&1 | tee "$WORK/logs/build-before.log"
+
+            cat > "$WORK/repro-float.mlir" <<'MLIR'
+          llvm.func @bad() -> f32 {
+            %0 = "llvm.intr.vscale"() : () -> f32
+            llvm.return %0 : f32
+          }
+          MLIR
+            cat > "$WORK/repro-vector.mlir" <<'MLIR'
+          llvm.func @bad() -> vector<2xi32> {
+            %0 = "llvm.intr.vscale"() : () -> vector<2xi32>
+            llvm.return %0 : vector<2xi32>
+          }
+          MLIR
+            for input in "$WORK/repro-float.mlir" "$WORK/repro-vector.mlir"; do
+              name="$(basename "$input" .mlir)"
+              # The bug: upstream verifier incorrectly accepts both result types.
+              "$BUILD/bin/mlir-opt" "$input" > "$WORK/logs/$name-before.log" 2>&1
+              # The downstream translator must reject the invalid intrinsic.
+              if (ulimit -c 0; "$BUILD/bin/mlir-translate" --mlir-to-llvmir "$input") \
+                > "$WORK/logs/$name-translation-before.log" 2>&1; then
+                echo "Unexpected successful translation; investigate before proceeding." >&2
+                exit 1
+              fi
+              echo "Reproduced: $name accepted by MLIR, rejected by LLVM translation."
+            done
+            git rev-parse HEAD > "$WORK/logs/baseline-verified"
+            git apply "$PATCH"
+          fi
+
+          git diff --check
+          git diff --stat
+          git diff
+
+          # Recompile with the verifier constraint, then run exact regression RUN lines.
+          cmake --build "$BUILD" --parallel "$JOBS" --target mlir-opt mlir-translate FileCheck \
+            2>&1 | tee "$WORK/logs/build-after.log"
+
+          for input in "$WORK/repro-float.mlir" "$WORK/repro-vector.mlir"; do
+            name="$(basename "$input" .mlir)"
+            if "$BUILD/bin/mlir-opt" "$input" > "$WORK/logs/$name-after.log" 2>&1; then
+              echo "FAIL: verifier still accepts $name." >&2
+              exit 1
+            fi
+            grep -F "'llvm.intr.vscale' op result #0 must be signless integer" \
+              "$WORK/logs/$name-after.log"
+          done
+
+          "$BUILD/bin/mlir-opt" -allow-unregistered-dialect \
+            mlir/test/Dialect/LLVMIR/invalid.mlir -split-input-file -verify-diagnostics \
+            2>&1 | tee "$WORK/logs/invalid.log"
+
+          "$BUILD/bin/mlir-translate" --mlir-to-llvmir mlir/test/Target/LLVMIR/scalable-vectors.mlir | \
+            "$BUILD/bin/FileCheck" mlir/test/Target/LLVMIR/scalable-vectors.mlir \
+            2>&1 | tee "$WORK/logs/scalable-vectors.log"
+
+          echo "Focused regression checks passed. Running the configured full MLIR suite."
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            echo "Baseline reproduction and patched focused tests passed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cmake --build "$BUILD" --parallel "$JOBS" --target check-mlir \
+            2>&1 | tee "$WORK/logs/check-mlir.log"
+
+          git diff --check
+          echo "All invoked commands passed. Review the logs for unsupported/skipped tests."
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            echo "Configured check-mlir completed successfully." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "Inspect the patch yourself, then write your own PR description and disclose AI assistance."
+          echo "Checkout: $REPO"
+          echo "Logs: $WORK/logs"
