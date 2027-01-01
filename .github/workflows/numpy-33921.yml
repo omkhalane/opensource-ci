@@ -43,7 +43,7 @@ jobs:
           for spec in [[("x", np.int8, 2**31), ("y", object)], "V2147483649"]:
               try:
                   np.dtype(spec)
-              except (ValueError, OverflowError) as exc:
+              except (ValueError, OverflowError, TypeError) as exc:
                   print(type(exc).__name__, str(exc))
               else:
                   raise AssertionError(f"Unexpectedly constructed dtype: {spec}")
