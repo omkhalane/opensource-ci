@@ -12,7 +12,6 @@ jobs:
     timeout-minutes: 350
     env:
       JOBS: '4'
-      WORK: ${{ runner.temp }}/llvm-vscale-257966
     steps:
       - name: Inspect runner and tools
         run: |
@@ -29,7 +28,7 @@ jobs:
           set -Eeuo pipefail
           trap 'echo "Stopped at line $LINENO. Review the logs in $WORK/logs, fix the problem, then rerun the script." >&2' ERR
 
-          WORK="${WORK:-$HOME/llvm-vscale-257966}"
+          WORK="${RUNNER_TEMP}/llvm-vscale-257966"
           JOBS="${JOBS:-4}"
           REPO="$WORK/llvm-project"
           BUILD="$WORK/build"
