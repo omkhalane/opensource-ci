@@ -13,8 +13,12 @@ jobs:
     env:
       JOBS: '4'
     steps:
-      - name: Inspect runner and tools
+      - name: Install missing build tools and inspect runner
         run: |
+          if ! command -v ld.lld >/dev/null || ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends lld ninja-build
+          fi
           df -h
           free -h
           cmake --version
