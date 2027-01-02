@@ -1,0 +1,219 @@
+name: CPython IDLE regression and full tests
+on:
+  push:
+    branches:
+      - ci-cpython-165394
+    paths:
+      - '.github/workflows/cpython-165394.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch pinned CPython source and patch
+        run: |
+          set -Eeuo pipefail
+          git init cpython
+          cd cpython
+          git config core.autocrlf false
+          git remote add origin https://github.com/python/cpython.git
+          git fetch --depth=1 origin d33bc15c27b7814fb46cce26680487baffba7783
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+          base64 -d > "$RUNNER_TEMP/cpython-165394.patch" <<'PATCH_B64'
+          ZGlmZiAtLWdpdCBhL0xpYi9pZGxlbGliL2lkbGVfdGVzdC90ZXN0X3B5c2hlbGwucHkgYi9MaWIv
+          aWRsZWxpYi9pZGxlX3Rlc3QvdGVzdF9weXNoZWxsLnB5CmluZGV4IGUxNDQyNjUuLjY1OGYyNDAg
+          MTAwNjQ0Ci0tLSBhL0xpYi9pZGxlbGliL2lkbGVfdGVzdC90ZXN0X3B5c2hlbGwucHkKKysrIGIv
+          TGliL2lkbGVsaWIvaWRsZV90ZXN0L3Rlc3RfcHlzaGVsbC5weQpAQCAtMTI5LDYgKzEyOSwzNiBA
+          QCBjbGFzcyBQeVNoZWxsVGVzdCh1bml0dGVzdC5UZXN0Q2FzZSk6CiAgICAgICAgIHNlbGYuYXNz
+          ZXJ0Tm90SW4oJ2NvbnNvbGUnLCB0ZXh0LnRhZ19uYW1lcygnaW9tYXJrLTdjJykpCiAgICAgICAg
+          IHNlbGYuYXNzZXJ0RXF1YWwoc2hlbGwuc2hlbGxfc2lkZWJhci5saW5lX3Byb21wdHMsIHszOiAn
+          Pj4+J30pCiAKKyAgICBkZWYgdGVzdF9lbmRleGVjdXRpbmdfcHJlc2VydmVzX25leHRfaW5wdXQo
+          c2VsZik6CisgICAgICAgIHNoZWxsID0gc2VsZi5zaGVsbAorICAgICAgICB0ZXh0ID0gc2hlbGwu
+          dGV4dAorICAgICAgICB0ZXh0Lmluc2VydCgnZW5kLTFjJywgJzFcbicpCisgICAgICAgIHNoZWxs
+          LmJlZ2luZXhlY3V0aW5nKCkKKyAgICAgICAgaGlzdG9yeSA9IHNoZWxsLmhpc3RvcnkuaGlzdG9y
+          eVs6XQorICAgICAgICB0ZXh0Lmluc2VydCgnZW5kLTFjJywgJzEyMzQ1JywgJ3N0ZGluJykKKyAg
+          ICAgICAgc2hlbGwuZW5kZXhlY3V0aW5nKCkKKyAgICAgICAgc2VsZi5hc3NlcnRFcXVhbCh0ZXh0
+          LmdldCgnMS4wJywgJ2VuZC0xYycpLCAnMVxuMTIzNDUnKQorICAgICAgICBzZWxmLmFzc2VydEVx
+          dWFsKHRleHQuZ2V0KCdpb21hcmsnLCAnZW5kLTFjJyksICcxMjM0NScpCisgICAgICAgIHNlbGYu
+          YXNzZXJ0RXF1YWwoc2hlbGwuaGlzdG9yeS5oaXN0b3J5LCBoaXN0b3J5KQorICAgICAgICBzZWxm
+          LmFzc2VydEluKCdjb25zb2xlJywgdGV4dC50YWdfbmFtZXMoJ2lvbWFyay0xYycpKQorICAgICAg
+          ICB0ZXh0LmRlbGV0ZSgnaW9tYXJrJywgJ2VuZC0xYycpCisgICAgICAgIHNlbGYuYXNzZXJ0RXF1
+          YWwodGV4dC5nZXQoJ2lvbWFyaycsICdlbmQtMWMnKSwgJycpCisKKyAgICBkZWYgdGVzdF9lbmRl
+          eGVjdXRpbmdfcHJlc2VydmVzX2lucHV0X2FmdGVyX3BhcnRpYWxfb3V0cHV0KHNlbGYpOgorICAg
+          ICAgICBzaGVsbCA9IHNlbGYuc2hlbGwKKyAgICAgICAgdGV4dCA9IHNoZWxsLnRleHQKKyAgICAg
+          ICAgdGV4dC5pbnNlcnQoJ2VuZC0xYycsICdwcmludCgib3V0IiwgZW5kPSIiKVxuJykKKyAgICAg
+          ICAgc2hlbGwuYmVnaW5leGVjdXRpbmcoKQorICAgICAgICBoaXN0b3J5ID0gc2hlbGwuaGlzdG9y
+          eS5oaXN0b3J5WzpdCisgICAgICAgIHRleHQuaW5zZXJ0KCdlbmQtMWMnLCAnbmV4dF9jb21tYW5k
+          JywgJ3N0ZGluJykKKyAgICAgICAgc2hlbGwud3JpdGUoJ291dCcsICdzdGRvdXQnKQorICAgICAg
+          ICBzaGVsbC5lbmRleGVjdXRpbmcoKQorICAgICAgICBzZWxmLmFzc2VydEVxdWFsKHRleHQuZ2V0
+          KCcxLjAnLCAnZW5kLTFjJyksCisgICAgICAgICAgICAgICAgICAgICAgICAgJ3ByaW50KCJvdXQi
+          LCBlbmQ9IiIpXG5vdXRcbm5leHRfY29tbWFuZCcpCisgICAgICAgIHNlbGYuYXNzZXJ0RXF1YWwo
+          dGV4dC5nZXQoJ2lvbWFyaycsICdlbmQtMWMnKSwgJ25leHRfY29tbWFuZCcpCisgICAgICAgIHNl
+          bGYuYXNzZXJ0RXF1YWwoc2hlbGwuaGlzdG9yeS5oaXN0b3J5LCBoaXN0b3J5KQorICAgICAgICBz
+          ZWxmLmFzc2VydEluKCdjb25zb2xlJywgdGV4dC50YWdfbmFtZXMoJ2lvbWFyay0xYycpKQorCiAg
+          ICAgZGVmIHRlc3Rfd3JpdGVfbm90X3VuZG9hYmxlKHNlbGYpOgogICAgICAgICAjIGdoLTY3ODA0
+          OiBuZWl0aGVyIHRoZSBvdXRwdXQgbm9yIHRoZSBpbnB1dCBiZWZvcmUgaXQgY2FuIGJlIHVuZG9u
+          ZS4KICAgICAgICAgc2hlbGwgPSBzZWxmLnNoZWxsCmRpZmYgLS1naXQgYS9MaWIvaWRsZWxpYi9w
+          eXNoZWxsLnB5IGIvTGliL2lkbGVsaWIvcHlzaGVsbC5weQppbmRleCAwNGY0NGEyLi42YWUzNGU3
+          IDEwMDY0NAotLS0gYS9MaWIvaWRsZWxpYi9weXNoZWxsLnB5CisrKyBiL0xpYi9pZGxlbGliL3B5
+          c2hlbGwucHkKQEAgLTExMzYsNyArMTEzNiw3IEBAIGNsYXNzIFB5U2hlbGwoT3V0cHV0V2luZG93
+          KToKICAgICAgICAgIkhlbHBlciBmb3IgTW9kaWZpZWRJbnRlcnByZXRlciIKICAgICAgICAgc2Vs
+          Zi5leGVjdXRpbmcgPSBGYWxzZQogICAgICAgICBzZWxmLmNhbmNlbGVkID0gRmFsc2UKLSAgICAg
+          ICAgc2VsZi5zaG93cHJvbXB0KCkKKyAgICAgICAgc2VsZi5zaG93cHJvbXB0KHByZXNlcnZlX2lu
+          cHV0PVRydWUpCiAKICAgICBkZWYgY2xvc2Uoc2VsZik6CiAgICAgICAgICJFeHRlbmQgRWRpdG9y
+          V2luZG93LmNsb3NlKCkiCkBAIC0xNDI4LDggKzE0MjgsOCBAQCBjbGFzcyBQeVNoZWxsKE91dHB1
+          dFdpbmRvdyk6CiAgICAgICAgICJDYWxsYmFjayBmb3IgUnVuL1Jlc3RhcnQgU2hlbGwgQ250bC1G
+          NiIKICAgICAgICAgc2VsZi5pbnRlcnAucmVzdGFydF9zdWJwcm9jZXNzKHdpdGhfY3dkPVRydWUp
+          CiAKLSAgICBkZWYgc2hvd3Byb21wdChzZWxmKToKLSAgICAgICAgc2VsZi5yZXNldG91dHB1dCgp
+          CisgICAgZGVmIHNob3dwcm9tcHQoc2VsZiwgKiwgcHJlc2VydmVfaW5wdXQ9RmFsc2UpOgorICAg
+          ICAgICBzZWxmLnJlc2V0b3V0cHV0KHByZXNlcnZlX2lucHV0PXByZXNlcnZlX2lucHV0KQogCiAg
+          ICAgICAgIHByb21wdCA9IHNlbGYucHJvbXB0CiAgICAgICAgIGlmIHNlbGYuc3lzX3BzMSBhbmQg
+          cHJvbXB0LmVuZHN3aXRoKHNlbGYuc3lzX3BzMSk6CkBAIC0xNDUwLDEzICsxNDUwLDIwIEBAIGNs
+          YXNzIFB5U2hlbGwoT3V0cHV0V2luZG93KToKICAgICAgICAgICAgIHdyYXBwZWRfbXNnICs9ICdc
+          bicKICAgICAgICAgc2VsZi5wZXIuYm90dG9tLmluc2VydCgiaW9tYXJrIGxpbmVzdGFydCIsIHdy
+          YXBwZWRfbXNnLCAic3RkZXJyIikKIAotICAgIGRlZiByZXNldG91dHB1dChzZWxmKToKLSAgICAg
+          ICAgc291cmNlID0gc2VsZi50ZXh0LmdldCgiaW9tYXJrIiwgImVuZC0xYyIpCi0gICAgICAgIGlm
+          IHNlbGYuaGlzdG9yeToKLSAgICAgICAgICAgIHNlbGYuaGlzdG9yeS5zdG9yZShzb3VyY2UpCi0g
+          ICAgICAgIGlmIHNlbGYudGV4dC5nZXQoImVuZC0yYyIpICE9ICJcbiI6Ci0gICAgICAgICAgICBz
+          ZWxmLnRleHQuaW5zZXJ0KCJlbmQtMWMiLCAiXG4iKQotICAgICAgICBzZWxmLnRleHQubWFya19z
+          ZXQoImlvbWFyayIsICJlbmQtMWMiKQorICAgIGRlZiByZXNldG91dHB1dChzZWxmLCAqLCBwcmVz
+          ZXJ2ZV9pbnB1dD1GYWxzZSk6CisgICAgICAgIGlmIHByZXNlcnZlX2lucHV0OgorICAgICAgICAg
+          ICAgIyBFeGVjdXRpb24gaGFzIGZpbmlzaGVkOyB0ZXh0IGFmdGVyIGlvbWFyayBpcyB0aGUgbmV4
+          dCBpbnB1dC4KKyAgICAgICAgICAgICMgRW5kIHRoZSBvdXRwdXQgbGluZSB3aXRob3V0IG1vdmlu
+          ZyBpb21hcmsgcGFzdCB0aGF0IHRleHQuCisgICAgICAgICAgICBpZiBzZWxmLnRleHQuZ2V0KCJp
+          b21hcmstMWMiKSAhPSAiXG4iOgorICAgICAgICAgICAgICAgIHNlbGYudGV4dC5pbnNlcnQoImlv
+          bWFyayIsICJcbiIsICgpKQorICAgICAgICAgICAgICAgIHNlbGYudGV4dC5tYXJrX3NldCgiaW9t
+          YXJrIiwgImlvbWFyaysxYyIpCisgICAgICAgIGVsc2U6CisgICAgICAgICAgICBzb3VyY2UgPSBz
+          ZWxmLnRleHQuZ2V0KCJpb21hcmsiLCAiZW5kLTFjIikKKyAgICAgICAgICAgIGlmIHNlbGYuaGlz
+          dG9yeToKKyAgICAgICAgICAgICAgICBzZWxmLmhpc3Rvcnkuc3RvcmUoc291cmNlKQorICAgICAg
+          ICAgICAgaWYgc2VsZi50ZXh0LmdldCgiZW5kLTJjIikgIT0gIlxuIjoKKyAgICAgICAgICAgICAg
+          ICBzZWxmLnRleHQuaW5zZXJ0KCJlbmQtMWMiLCAiXG4iKQorICAgICAgICAgICAgc2VsZi50ZXh0
+          Lm1hcmtfc2V0KCJpb21hcmsiLCAiZW5kLTFjIikKICAgICAgICAgc2VsZi5zZXRfbGluZV9hbmRf
+          Y29sdW1uKCkKICAgICAgICAgc2VsZi5jdGlwLnJlbW92ZV9jYWxsdGlwX3dpbmRvdygpCiAKZGlm
+          ZiAtLWdpdCBhL01pc2MvTkVXUy5kL25leHQvSURMRS8yMDI3LTAxLTAyLTEwLTMyLTAwLmdoLWlz
+          c3VlLTE2NTM5NC5hQjdjRDIucnN0IGIvTWlzYy9ORVdTLmQvbmV4dC9JRExFLzIwMjctMDEtMDIt
+          MTAtMzItMDAuZ2gtaXNzdWUtMTY1Mzk0LmFCN2NEMi5yc3QKbmV3IGZpbGUgbW9kZSAxMDA2NDQK
+          aW5kZXggMDAwMDAwMC4uZjBmOGJiMwotLS0gL2Rldi9udWxsCisrKyBiL01pc2MvTkVXUy5kL25l
+          eHQvSURMRS8yMDI3LTAxLTAyLTEwLTMyLTAwLmdoLWlzc3VlLTE2NTM5NC5hQjdjRDIucnN0CkBA
+          IC0wLDAgKzEsMiBAQAorUHJlc2VydmUgdW5zdWJtaXR0ZWQgdGV4dCBpbiB0aGUgSURMRSBTaGVs
+          bCB3aGVuIGEgcnVubmluZyBjb21tYW5kCitmaW5pc2hlcywgaW5zdGVhZCBvZiB0cmVhdGluZyBp
+          dCBhcyBvdXRwdXQgb3IgY29tbWFuZCBoaXN0b3J5Lgo=
+          PATCH_B64
+          git apply --check "$RUNNER_TEMP/cpython-165394.patch"
+          git apply --include=Lib/idlelib/idle_test/test_pyshell.py "$RUNNER_TEMP/cpython-165394.patch"
+
+      - name: Install Linux build and GUI dependencies
+        if: runner.os == 'Linux'
+        working-directory: cpython
+        run: |
+          sudo ./.github/workflows/posix-deps-apt.sh
+          sudo apt-get install -y --no-install-recommends xauth
+
+      - name: Build debug CPython (Linux)
+        if: runner.os == 'Linux'
+        working-directory: cpython
+        run: |
+          set -Eeuo pipefail
+          ./configure --with-pydebug
+          make -j"$(nproc)" --output-sync
+          ./python -VV
+          xvfb-run -a ./python -c 'import tkinter; root = tkinter.Tk(); root.destroy()'
+
+      - name: Build debug CPython (Windows)
+        if: runner.os == 'Windows'
+        working-directory: cpython
+        shell: pwsh
+        run: |
+          & .\Platforms\Windows\build.bat -e -v -d -p x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\PCbuild\amd64\python_d.exe -VV
+          & .\PCbuild\amd64\python_d.exe -c "import tkinter; root = tkinter.Tk(); root.destroy()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Confirm both regressions fail before applying the fix
+        working-directory: cpython
+        run: |
+          set -Eeuo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            py=(xvfb-run -a ./python)
+          else
+            py=(./PCbuild/amd64/python_d.exe)
+          fi
+          tests=(
+            idlelib.idle_test.test_pyshell.PyShellTest.test_endexecuting_preserves_next_input
+            idlelib.idle_test.test_pyshell.PyShellTest.test_endexecuting_preserves_input_after_partial_output
+          )
+          set +e
+          "${py[@]}" -m unittest -v "${tests[@]}" > baseline.log 2>&1
+          rc=$?
+          set -e
+          cat baseline.log
+          test "$rc" -eq 1
+          grep -F 'FAIL: test_endexecuting_preserves_next_input' baseline.log
+          grep -F 'FAIL: test_endexecuting_preserves_input_after_partial_output' baseline.log
+          grep -F 'FAILED (failures=2)' baseline.log
+          echo "Both new regression tests failed on unpatched production code, as expected." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply implementation and NEWS entry
+        working-directory: cpython
+        run: |
+          set -Eeuo pipefail
+          git apply --exclude=Lib/idlelib/idle_test/test_pyshell.py --check "$RUNNER_TEMP/cpython-165394.patch"
+          git apply --exclude=Lib/idlelib/idle_test/test_pyshell.py "$RUNNER_TEMP/cpython-165394.patch"
+          git diff --check
+          git diff --stat
+          git status --short
+
+      - name: Verify new regression tests on patched source
+        working-directory: cpython
+        run: |
+          set -Eeuo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            py=(xvfb-run -a ./python)
+          else
+            py=(./PCbuild/amd64/python_d.exe)
+          fi
+          "${py[@]}" -m unittest -v \
+            idlelib.idle_test.test_pyshell.PyShellTest.test_endexecuting_preserves_next_input \
+            idlelib.idle_test.test_pyshell.PyShellTest.test_endexecuting_preserves_input_after_partial_output \
+            2>&1 | tee regressions.log
+          grep -E 'Ran 2 tests? in' regressions.log
+          grep -x 'OK' regressions.log
+          echo "Both new GUI regression tests passed on patched source." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run full IDLE suite with GUI enabled
+        working-directory: cpython
+        run: |
+          set -Eeuo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            py=(xvfb-run -a ./python)
+          else
+            py=(./PCbuild/amd64/python_d.exe)
+          fi
+          "${py[@]}" -m test -v -u gui test_idle 2>&1 | tee idle-tests.log
+          echo "Full IDLE suite completed with GUI resource enabled." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run complete CPython regression suite (all resources)
+        working-directory: cpython
+        run: |
+          set -Eeuo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            py=(xvfb-run -a ./python)
+          else
+            py=(./PCbuild/amd64/python_d.exe)
+          fi
+          "${py[@]}" -m test --slow-ci -j0 2>&1 | tee full-tests.log
+          echo "Full CPython regression suite passed in slow CI mode." >> "$GITHUB_STEP_SUMMARY"
