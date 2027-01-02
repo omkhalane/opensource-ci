@@ -17,13 +17,13 @@ jobs:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
-      PULSE_HEAD: '89d3870ac7cadd1fd3512e213243e4f37ba4c95c'
+      PULSE_HEAD: '729de252713c39aff65e7edb67f78e7b92e0a524'
     steps:
       - name: Check out the exact PR revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: omkhalane/cudaq-pulse
-          ref: '89d3870ac7cadd1fd3512e213243e4f37ba4c95c'
+          ref: '729de252713c39aff65e7edb67f78e7b92e0a524'
           fetch-depth: 0
           persist-credentials: false
       - name: Verify PR commit
@@ -45,6 +45,11 @@ jobs:
         env:
           PYTHONPATH: build/dev/python
         run: uv run --no-sync python -m pytest tests/kernel/test_kernel_errors.py --level 0 -q
+      - name: All diagnostic regressions and test-level policy
+        env:
+          PYTHONPATH: build/dev/python
+        run: |
+          uv run --no-sync python -m pytest tests/kernel/test_kernel_errors.py tests/test_levels.py -q
       - name: Full repository CPU checks (lit, runtime and pytest)
         env:
           PYTEST_ADDOPTS: '-n 4 --dist worksteal --durations=30'
@@ -53,6 +58,14 @@ jobs:
           set -euo pipefail
           uv run --no-sync cmake --build build/dev --target check-pulse 2>&1 | tee "$RUNNER_TEMP/check-pulse.log"
           echo "Full check-pulse target passed at $PULSE_HEAD." >> "$GITHUB_STEP_SUMMARY"
+      - name: Pre-commit checks
+        if: always() && !cancelled()
+        run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
+      - name: Mypy
+        if: always() && !cancelled()
+        env:
+          MYPYPATH: build/dev/python
+        run: uv run --no-sync mypy -p cudaq_pulse
       - name: Upload full check-pulse log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
