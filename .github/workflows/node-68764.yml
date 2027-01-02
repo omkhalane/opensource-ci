@@ -1,0 +1,179 @@
+name: Node.js #68764 full native validation
+on:
+  push:
+    branches: [ci/node-68764-full]
+    paths:
+      - '.github/workflows/node-68764.yml'
+      - 'patches/node-68764.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: fb4a71e81cf2f065efde305038c946ff59e474d1
+  PATCH_SHA256: 58918e066c120444e2210cf4869e248e4865f261a9c9407cb00dbaef3f38287d
+  TEST_FILE: test/parallel/test-errors-stack-trace-limit-on-throw.js
+  FLAKY_TESTS: keep_retrying
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    env:
+      CC: clang-19
+      CXX: clang++-19
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nodejs/node
+          ref: ${{ env.BASE_SHA }}
+          path: node
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.15'
+          allow-prereleases: true
+      - name: Install upstream CI toolchain
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang-19
+          rustup toolchain install 1.88 --profile minimal
+          rustup override set 1.88
+          clang-19 --version
+          rustc --version
+          python3 --version
+          nproc
+          df -h
+      - name: Verify exact source and patch identity
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/node-68764"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          echo "$PATCH_SHA256  ../patches/node-68764.patch" | sha256sum -c -
+          git apply --check ../patches/node-68764.patch
+          cp ../patches/node-68764.patch "$RUNNER_TEMP/node-68764/"
+          printf 'Base: %s\nPatch SHA-256: %s\nArchitecture: %s\n' \
+            "$BASE_SHA" "$PATCH_SHA256" "$(uname -m)" | tee "$RUNNER_TEMP/node-68764/identity.txt"
+          cat "$RUNNER_TEMP/node-68764/identity.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compile unmodified upstream baseline
+        working-directory: node
+        run: |
+          set -euo pipefail
+          make build-ci -j"$(nproc)" CONFIG_FLAGS="--error-on-warn --v8-enable-temporal-support" \
+            2>&1 | tee "$RUNNER_TEMP/node-68764/build-before.log"
+          out/Release/node --version
+          sha256sum out/Release/node | tee "$RUNNER_TEMP/node-68764/binary-before.sha256"
+      - name: Apply exact patch and prove regression fails on baseline binary
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          git apply --index ../patches/node-68764.patch
+          git diff --cached --check
+          test "$(git hash-object lib/internal/errors.js)" = 6c5cbc7ae93ad1b7d6e296428fbf49717d9b71da
+          test "$(git hash-object "$TEST_FILE")" = b7b6be2bc4ace8af5b09487bfbeb77069914876b
+          git diff --cached --stat
+          set +e
+          out/Release/node "$TEST_FILE" 2>&1 | tee "$RUNNER_TEMP/node-68764/baseline-regression.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          grep -F '0 !== 5' "$RUNNER_TEMP/node-68764/baseline-regression.log"
+          echo "Baseline regression failed as expected (exit $status; observed 0 instead of 5)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Rebuild native Node with patch
+        working-directory: node
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" 2>&1 | tee "$RUNNER_TEMP/node-68764/build-after.log"
+          out/Release/node --version
+          sha256sum out/Release/node | tee "$RUNNER_TEMP/node-68764/binary-after.sha256"
+          ! cmp -s "$RUNNER_TEMP/node-68764/binary-before.sha256" "$RUNNER_TEMP/node-68764/binary-after.sha256"
+      - name: Prove regression passes on patched native binary
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          out/Release/node "$TEST_FILE"
+          python3 tools/test.py --mode=release -p tap -j"$(nproc)" parallel/test-errors-stack-trace-limit-on-throw \
+            2>&1 | tee "$RUNNER_TEMP/node-68764/regression-after.tap"
+          grep -E '^ok [0-9]+ .*test-errors-stack-trace-limit-on-throw' "$RUNNER_TEMP/node-68764/regression-after.tap"
+          echo "Patched binary passed the exact regression in the official test runner." >> "$GITHUB_STEP_SUMMARY"
+      - name: Run all upstream Linux CI tests (C++ and JS, native addons, pummel, benchmarks)
+        working-directory: node
+        run: |
+          set -euo pipefail
+          make test-ci -j1 JOBS="$(nproc)" TEST_CI_ARGS="-p actions --measure-flakiness 9" \
+            2>&1 | tee "$RUNNER_TEMP/node-68764/full-ci.log"
+          echo "Upstream make test-ci completed successfully." >> "$GITHUB_STEP_SUMMARY"
+      - name: Run tool tests and check for unexpected source modifications
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          make tooltest 2>&1 | tee "$RUNNER_TEMP/node-68764/tooltest.log"
+          git diff --exit-code
+          git diff --cached --check
+          test "$(git hash-object lib/internal/errors.js)" = 6c5cbc7ae93ad1b7d6e296428fbf49717d9b71da
+          test "$(git hash-object "$TEST_FILE")" = b7b6be2bc4ace8af5b09487bfbeb77069914876b
+      - name: Upload native validation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: node-68764-native-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/node-68764/
+            node/test.tap
+            node/out/junit/cctest.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nodejs/node
+          ref: ${{ env.BASE_SHA }}
+          path: node
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.15'
+          allow-prereleases: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: lts/*
+      - name: Run upstream complete lint target
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/node-68764-lint"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          echo "$PATCH_SHA256  ../patches/node-68764.patch" | sha256sum -c -
+          git apply --index ../patches/node-68764.patch
+          git diff --cached --check
+          make lint-py-build
+          make lint-ci -j1 NODE="$(command -v node)" 2>&1 | tee "$RUNNER_TEMP/node-68764-lint/lint-ci.log"
+          echo "Upstream make lint-ci completed successfully." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload lint evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: node-68764-lint
+          path: |
+            ${{ runner.temp }}/node-68764-lint/
+            node/test-eslint.tap
+          if-no-files-found: warn
+          retention-days: 14

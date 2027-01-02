@@ -1,0 +1,69 @@
+diff --git a/lib/internal/errors.js b/lib/internal/errors.js
+index 5828f967..6c5cbc7a 100644
+--- a/lib/internal/errors.js
++++ b/lib/internal/errors.js
+@@ -479,8 +479,11 @@ function makeNodeErrorForHideStackFrame(Base, clazz) {
+       if (isErrorStackTraceLimitWritable()) {
+         const limit = Error.stackTraceLimit;
+         Error.stackTraceLimit = 0;
+-        super(...args);
+-        Error.stackTraceLimit = limit;
++        try {
++          super(...args);
++        } finally {
++          Error.stackTraceLimit = limit;
++        }
+       } else {
+         super(...args);
+       }
+diff --git a/test/parallel/test-errors-stack-trace-limit-on-throw.js b/test/parallel/test-errors-stack-trace-limit-on-throw.js
+new file mode 100644
+index 00000000..b7b6be2b
+--- /dev/null
++++ b/test/parallel/test-errors-stack-trace-limit-on-throw.js
+@@ -0,0 +1,45 @@
++'use strict';
++
++require('../common');
++const assert = require('node:assert');
++const { inspect, styleText } = require('node:util');
++
++const originalLimit = Error.stackTraceLimit;
++const expected = new Error('boom');
++
++try {
++  for (const limit of [0, 5]) {
++    Error.stackTraceLimit = limit;
++
++    const { proxy, revoke } = Proxy.revocable({}, {});
++    revoke();
++    assert.throws(() => queueMicrotask(proxy), TypeError);
++    assert.strictEqual(Error.stackTraceLimit, limit);
++
++    const invalidCallback = {
++      get constructor() {
++        throw expected;
++      },
++    };
++    assert.throws(() => queueMicrotask(invalidCallback),
++                  (err) => err === expected);
++    assert.strictEqual(Error.stackTraceLimit, limit);
++
++    const invalidFormat = {
++      [inspect.custom]() {
++        throw expected;
++      },
++    };
++    assert.throws(() => styleText(invalidFormat, 'text'),
++                  (err) => err === expected);
++    assert.strictEqual(Error.stackTraceLimit, limit);
++
++    assert.throws(() => queueMicrotask({}), { code: 'ERR_INVALID_ARG_TYPE' });
++    assert.strictEqual(Error.stackTraceLimit, limit);
++
++    const stack = new Error('later').stack;
++    assert.strictEqual(stack.includes('\n'), limit > 0);
++  }
++} finally {
++  Error.stackTraceLimit = originalLimit;
++}
