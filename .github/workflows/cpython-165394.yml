@@ -130,7 +130,20 @@ jobs:
           ./configure --with-pydebug
           make -j"$(nproc)" --output-sync
           ./python -VV
-          xvfb-run -a ./python -c 'import tkinter; root = tkinter.Tk(); root.destroy()'
+          # Keep a single display alive for this job. Avoid xvfb-run cleanup
+          # errors masking the exit status of intentionally failing tests.
+          Xvfb -displayfd 3 -screen 0 1280x1024x24 -nolisten tcp 3>"$RUNNER_TEMP/display-number" >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          for i in $(seq 1 100); do
+            if [ -s "$RUNNER_TEMP/display-number" ]; then break; fi
+            sleep 0.1
+          done
+          if [ ! -s "$RUNNER_TEMP/display-number" ]; then
+            cat "$RUNNER_TEMP/xvfb.log"
+            exit 1
+          fi
+          export DISPLAY=":$(cat "$RUNNER_TEMP/display-number")"
+          echo "DISPLAY=$DISPLAY" >> "$GITHUB_ENV"
+          ./python -c 'import tkinter; root = tkinter.Tk(); root.destroy()'
 
       - name: Build debug CPython (Windows)
         if: runner.os == 'Windows'
@@ -148,7 +161,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
-            py=(xvfb-run -a ./python)
+            py=(./python)
           else
             py=(./PCbuild/amd64/python_d.exe)
           fi
@@ -173,16 +186,20 @@ jobs:
           set -Eeuo pipefail
           git apply --exclude=Lib/idlelib/idle_test/test_pyshell.py --check "$RUNNER_TEMP/cpython-165394.patch"
           git apply --exclude=Lib/idlelib/idle_test/test_pyshell.py "$RUNNER_TEMP/cpython-165394.patch"
-          git diff --check
-          git diff --stat
-          git status --short
+          # Windows builds regenerate unrelated headers with CRLF line endings.
+          # Check the patch files (including the new NEWS entry) independently.
+          news=Misc/NEWS.d/next/IDLE/2027-01-02-10-32-00.gh-issue-165394.aB7cD2.rst
+          git add -N "$news"
+          git diff --check -- Lib/idlelib/pyshell.py Lib/idlelib/idle_test/test_pyshell.py "$news"
+          git diff --stat -- Lib/idlelib/pyshell.py Lib/idlelib/idle_test/test_pyshell.py "$news"
+          git diff --name-only -- Lib/idlelib/pyshell.py Lib/idlelib/idle_test/test_pyshell.py "$news"
 
       - name: Verify new regression tests on patched source
         working-directory: cpython
         run: |
           set -Eeuo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
-            py=(xvfb-run -a ./python)
+            py=(./python)
           else
             py=(./PCbuild/amd64/python_d.exe)
           fi
@@ -199,7 +216,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
-            py=(xvfb-run -a ./python)
+            py=(./python)
           else
             py=(./PCbuild/amd64/python_d.exe)
           fi
@@ -211,7 +228,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           if [ "$RUNNER_OS" = Linux ]; then
-            py=(xvfb-run -a ./python)
+            py=(./python)
           else
             py=(./PCbuild/amd64/python_d.exe)
           fi
