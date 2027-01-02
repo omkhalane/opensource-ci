@@ -1,0 +1,164 @@
+name: Matplotlib 32943 regression and full suite
+on:
+  push:
+    paths:
+      - '.github/workflows/matplotlib-32943.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      NO_AT_BRIDGE: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      PYTHONFAULTHANDLER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: matplotlib/matplotlib
+          ref: 81d405f87606faa810220dc0917f46213a65e9cd
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            cm-super dvipng fonts-freefont-otf fonts-noto-cjk fonts-wqy-zenhei \
+            graphviz language-pack-de libcairo2-dev libgeos-dev libffi-dev \
+            lmodern ninja-build pkg-config texlive-fonts-recommended \
+            texlive-latex-base texlive-latex-extra texlive-latex-recommended \
+            texlive-luatex texlive-pictures texlive-xetex ffmpeg poppler-utils \
+            ghostscript imagemagick xvfb xauth
+      - name: Install upstream test dependencies and build
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install --prefer-binary --group build --group test --group test-extra 'sphinx!=6.1.2' pycairo cairocffi ruff
+          python -m pip install --no-deps --no-build-isolation --verbose --config-settings=setup-args="-DrcParams-backend=Agg" --editable .
+      - name: Apply exact patch and verify regression
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cat > "$RUNNER_TEMP/matplotlib-32943.patch" <<'PATCH_EOF'
+          diff --git a/lib/matplotlib/patches.py b/lib/matplotlib/patches.py
+          index aa61268..a31060c 100644
+          --- a/lib/matplotlib/patches.py
+          +++ b/lib/matplotlib/patches.py
+          @@ -1127,8 +1127,8 @@ class StepPatch(PathPatch):
+               """
+               A path patch describing a stepwise constant function.
+           
+          -    By default, the path is not closed and starts and stops at
+          -    baseline value.
+          +    An unfilled path with a scalar baseline starts and stops at the
+          +    baseline value without closing.
+               """
+           
+               _edge_default = False
+          @@ -1165,6 +1165,7 @@ class StepPatch(PathPatch):
+                   self._edges = np.asarray(edges)
+                   self._values = np.asarray(values)
+                   self._baseline = np.asarray(baseline) if baseline is not None else None
+          +        self._fill = bool(kwargs.get('fill', True))
+                   self._update_path()
+                   super().__init__(self._path, **kwargs)
+           
+          @@ -1200,10 +1201,24 @@ class StepPatch(PathPatch):
+                           xy = np.column_stack([x, y])
+                       else:
+                           xy = np.column_stack([y, x])
+          +            path_codes = [Path.MOVETO] + [Path.LINETO] * (len(xy) - 1)
+          +            if (self._fill and self._baseline is not None
+          +                    and self._baseline.ndim == 0):
+          +                xy = np.concatenate([xy, xy[:1]])
+          +                path_codes.append(Path.CLOSEPOLY)
+                       verts.append(xy)
+          -            codes.append([Path.MOVETO] + [Path.LINETO]*(len(xy)-1))
+          +            codes.append(path_codes)
+                   self._path = Path(np.concatenate(verts), np.concatenate(codes))
+           
+          +    def set_fill(self, b):
+          +        # A scalar baseline must be closed only when the patch is filled.
+          +        changed = self._fill != bool(b)
+          +        super().set_fill(b)
+          +        if changed and self._baseline is not None and self._baseline.ndim == 0:
+          +            self._update_path()
+          +
+          +    fill = property(Patch.get_fill, set_fill)
+          +
+               def get_data(self):
+                   """Get `.StepPatch` values, edges and baseline as namedtuple."""
+                   StairData = namedtuple('StairData', 'values edges baseline')
+          diff --git a/lib/matplotlib/tests/test_axes.py b/lib/matplotlib/tests/test_axes.py
+          index 605d282..7c8c566 100644
+          --- a/lib/matplotlib/tests/test_axes.py
+          +++ b/lib/matplotlib/tests/test_axes.py
+          @@ -2855,6 +2855,39 @@ def test_stairs_baseline_None(fig_test, fig_ref):
+               ref_axes.plot(x, np.append(y, y[-1]), drawstyle='steps-post', **style)
+           
+           
+          +@pytest.mark.parametrize('orientation', ['vertical', 'horizontal'])
+          +@pytest.mark.parametrize('baseline', [0, 0.5])
+          +def test_stairs_scalar_baseline_closed(orientation, baseline):
+          +    fig, ax = plt.subplots()
+          +    stairs = ax.stairs([1, 2, np.nan, 3], baseline=baseline,
+          +                       orientation=orientation, fill=True)
+          +    path = stairs.get_path()
+          +    starts = np.flatnonzero(path.codes == mpath.Path.MOVETO)
+          +    ends = np.flatnonzero(path.codes == mpath.Path.CLOSEPOLY)
+          +
+          +    assert_array_equal(starts, [0, 7])
+          +    assert_array_equal(ends, [6, 11])
+          +    assert_array_equal(path.vertices[starts], path.vertices[ends])
+          +    axis = 1 if orientation == 'vertical' else 0
+          +    assert_array_equal(path.vertices[ends - 1, axis], [baseline, baseline])
+          +
+          +
+          +def test_stairs_scalar_baseline_set_fill():
+          +    fig, ax = plt.subplots()
+          +    stairs = ax.stairs([1, 2], fill=False)
+          +    open_path = stairs.get_path()
+          +    assert open_path.codes[-1] == mpath.Path.LINETO
+          +
+          +    stairs.set_fill(True)
+          +    assert stairs.get_path().codes[-1] == mpath.Path.CLOSEPOLY
+          +    stairs.set_data(values=[2, 1])
+          +    assert stairs.get_path().codes[-1] == mpath.Path.CLOSEPOLY
+          +
+          +    stairs.fill = False
+          +    assert stairs.get_path().codes[-1] == mpath.Path.LINETO
+          +    assert len(stairs.get_path().vertices) == len(open_path.vertices)
+          +
+          +
+           def test_stairs_empty():
+               ax = plt.figure().add_subplot()
+               ax.stairs([], [42])
+          PATCH_EOF
+          git apply --check "$RUNNER_TEMP/matplotlib-32943.patch"
+          git apply "$RUNNER_TEMP/matplotlib-32943.patch"
+          git diff --check
+          python -m ruff check lib/matplotlib/patches.py lib/matplotlib/tests/test_axes.py
+          git restore lib/matplotlib/patches.py
+          set +e
+          python -m pytest -q lib/matplotlib/tests/test_axes.py -k 'test_stairs_scalar_baseline_closed or test_stairs_scalar_baseline_set_fill' > "$RUNNER_TEMP/baseline.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/baseline.log"
+          test "$status" -eq 1
+          grep -E '5 failed' "$RUNNER_TEMP/baseline.log"
+          git apply --include=lib/matplotlib/patches.py "$RUNNER_TEMP/matplotlib-32943.patch"
+          python -m pytest -q lib/matplotlib/tests/test_axes.py -k 'test_stairs_scalar_baseline_closed or test_stairs_scalar_baseline_set_fill'
+      - name: Full upstream test suite
+        run: |
+          python -m pytest -rfEsXR -n auto -o xvfb_args=-noreset --timeout=300 --durations=25 --junitxml="$RUNNER_TEMP/matplotlib-results.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: matplotlib-test-results
+          path: |
+            ${{ runner.temp }}/baseline.log
+            ${{ runner.temp }}/matplotlib-results.xml
