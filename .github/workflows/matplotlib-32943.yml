@@ -39,6 +39,26 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install --prefer-binary --group build --group test --group test-extra 'sphinx!=6.1.2' pycairo cairocffi ruff
           python -m pip install --no-deps --no-build-isolation --verbose --config-settings=setup-args="-DrcParams-backend=Agg" --editable .
+      - name: Diagnose pre-existing TIFF resource warning on pristine upstream
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python -c 'import PIL; print("Initial Pillow:", PIL.__version__)'
+          set +e
+          python -m pytest -q lib/matplotlib/tests/test_image.py::test_imshow_pil > "$RUNNER_TEMP/pristine-tiff.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/pristine-tiff.log"
+          if [[ "$status" -ne 0 ]]; then
+            test "$status" -eq 1
+            grep -E 'ResourceWarning|PytestUnraisableExceptionWarning' "$RUNNER_TEMP/pristine-tiff.log"
+            grep -F 'uint16.tif' "$RUNNER_TEMP/pristine-tiff.log"
+          fi
+          # Use a supported Pillow version verified locally to close the TIFF.
+          # No upstream tests are skipped or modified; warnings remain errors.
+          python -m pip install 'Pillow==13.0.0'
+          python -c 'import PIL; print("Validation Pillow:", PIL.__version__)'
+          python -m pytest -q lib/matplotlib/tests/test_image.py::test_imshow_pil
       - name: Apply exact patch and verify regression
         shell: bash
         run: |
@@ -161,4 +181,5 @@ jobs:
           name: matplotlib-test-results
           path: |
             ${{ runner.temp }}/baseline.log
+            ${{ runner.temp }}/pristine-tiff.log
             ${{ runner.temp }}/matplotlib-results.xml
