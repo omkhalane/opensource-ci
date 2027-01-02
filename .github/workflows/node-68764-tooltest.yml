@@ -1,0 +1,85 @@
+name: Node.js #68764 upstream tooltest comparison
+on:
+  push:
+    branches: [ci/node-68764-full]
+    paths:
+      - '.github/workflows/node-68764-tooltest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BASE_SHA: fb4a71e81cf2f065efde305038c946ff59e474d1
+  PATCH_SHA256: 58918e066c120444e2210cf4869e248e4865f261a9c9407cb00dbaef3f38287d
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nodejs/node
+          ref: ${{ env.BASE_SHA }}
+          path: node
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.15'
+          allow-prereleases: true
+      - name: Compare every tooltest against unmodified upstream
+        working-directory: node
+        run: |
+          set -euxo pipefail
+          proof="$RUNNER_TEMP/node-tooltest"
+          mkdir -p "$proof"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          test -z "$(git status --porcelain)"
+          echo "$PATCH_SHA256  ../patches/node-68764.patch" | sha256sum -c -
+          git ls-tree HEAD deps/pomodoro | tee "$proof/upstream-pomodoro.txt"
+          set +e
+          make tooltest 2>&1 | tee "$proof/baseline.log"
+          before=${PIPESTATUS[0]}
+          set -e
+          git apply --check ../patches/node-68764.patch
+          git apply --index ../patches/node-68764.patch
+          git diff --cached --check
+          test "$(git hash-object lib/internal/errors.js)" = 6c5cbc7ae93ad1b7d6e296428fbf49717d9b71da
+          test "$(git hash-object test/parallel/test-errors-stack-trace-limit-on-throw.js)" = b7b6be2bc4ace8af5b09487bfbeb77069914876b
+          set +e
+          make tooltest 2>&1 | tee "$proof/patched.log"
+          after=${PIPESTATUS[0]}
+          set -e
+          printf 'Original make tooltest exit: %s\nPatched make tooltest exit: %s\n' "$before" "$after" | tee "$proof/exit-status.txt"
+          test "$before" = 2
+          test "$after" = 2
+          python3 - "$proof" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path(sys.argv[1])
+          expected = 'FAIL: test_deps_dir_coverage (test_generate_sbom.TestDepCatalog.test_deps_dir_coverage)'
+          for name in ('baseline', 'patched'):
+              log = (p / (name + '.log')).read_text()
+              assert re.findall(r'^(?:FAIL|ERROR): .+$', log, re.M) == [expected], name
+              assert re.search(r'^Ran 128 tests in ', log, re.M), name
+              assert 'FAILED (failures=1)' in log, name
+              assert "deps/ subdirectories with no DEP_CATALOG entry: ['pomodoro']" in log, name
+          text = 'Both exact revisions ran 128 tool tests, with 127 passing and the same single upstream SBOM failure. No new failures in patched source.'
+          print(text)
+          (p / 'comparison.txt').write_text(text + '\n')
+          PY
+          git diff --exit-code
+          cat "$proof/comparison.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "Full native CI and lints: https://github.com/omkhalane/opensource-ci/actions/runs/53251247295 (tooltest red on both architectures)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload baseline and patched tooltest logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: node-68764-tooltest-${{ matrix.os }}
+          path: ${{ runner.temp }}/node-tooltest/
+          if-no-files-found: warn
+          retention-days: 14
